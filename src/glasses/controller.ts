@@ -1124,14 +1124,41 @@ export class GlassesController {
     }
   }
 
+  /** Switch the machine a new thread starts on, in the same order as the phone's Machines list. */
+  private async cycleComposeMachine(step: number) {
+    const machines = this.fleet.state.machines
+    if (machines.length < 2) return
+    const at = Math.max(0, machines.findIndex(m => m.id === this.fleet.defaultMachine?.id))
+    await this.fleet.setDefaultMachine(machines[(at + step + machines.length) % machines.length].id)
+    this.composeModel = ''
+    await this.renderCompose()
+    const machine = this.fleet.defaultMachine
+    if (machine && !this.fleet.state.settings.model) {
+      const config = await machine.config().catch(() => null)
+      if (this.fleet.defaultMachine !== machine) return
+      this.composeModel = config?.defaultModel?.model ?? ''
+      if (this.screen === 'compose') await this.renderCompose()
+    }
+  }
+
+  /** The chosen project lives on one machine. On a machine that doesn't have it, start the thread with no project. */
+  private composeProjectId(machine: Machine | undefined) {
+    const id = this.fleet.state.settings.projectId
+    if (id === SCRATCH || !machine) return id
+    const projects = machine.projects()
+    return projects.length && !projects.some(p => p.id === id) ? SCRATCH : id
+  }
+
   private renderCompose() {
     const machine = this.fleet.defaultMachine
     const settings = this.fleet.state.settings
-    const project = settings.projectId === SCRATCH ? 'No project' : machine?.projects().find(p => p.id === settings.projectId)?.title ?? 'Project'
+    const projectId = this.composeProjectId(machine)
+    const project = projectId === SCRATCH ? 'No project' : machine?.projects().find(p => p.id === projectId)?.title ?? 'Project'
+    const multi = this.fleet.state.machines.length > 1
     const model = settings.model || this.composeModel || 'default model'
     const status = this.statusRow(false)
     const body = [
-      `${machine?.record.label ?? '?'}  ·  ${project}`,
+      `${multi ? '< ' : ''}${machine?.record.label ?? '?'}${multi ? ' >' : ''}  ·  ${project}`,
       model,
       '',
       ...(this.composeKind === 'page'
@@ -1140,7 +1167,7 @@ export class GlassesController {
     ].map(line => fitWidth(line, FULL_W - 8)).join('\n')
     return this.draw('compose', [
       { slot: 'head', x: 0, y: rowY(0), w: FULL_W, h: rowsH(1), text: this.composeKind === 'page' ? '+ New page' : '+ New thread', brightness: BRIGHT },
-      { slot: 'status', x: 0, y: rowY(1), w: FULL_W, h: rowsH(1), text: this.recorder.busy || this.sending || this.hold || this.notice ? status.text : 'double tap to go back', brightness: this.recorder.busy || this.sending || this.hold || this.notice ? status.brightness : DIM },
+      { slot: 'status', x: 0, y: rowY(1), w: FULL_W, h: rowsH(1), text: this.recorder.busy || this.sending || this.hold || this.notice ? status.text : multi ? 'swipe to change machine · double tap back' : 'double tap to go back', brightness: this.recorder.busy || this.sending || this.hold || this.notice ? status.brightness : DIM },
       { slot: 'body', x: 0, y: rowY(3), w: FULL_W, h: rowsH(7), text: body, brightness: MID },
     ], this.voiceMenu())
   }
@@ -1345,7 +1372,7 @@ export class GlassesController {
   private async sendNewThread(wav: Uint8Array) {
     const machine = this.fleet.defaultMachine
     if (!machine) throw new Error('No T3 machine paired.')
-    const settings = this.fleet.state.settings
+    const settings = { ...this.fleet.state.settings, projectId: this.composeProjectId(machine) }
     const stamp = new Date().toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
     const forPage = this.composeKind === 'page'
     const title = forPage ? `Glasses page ${stamp}` : `Glasses ${stamp}`
@@ -1532,6 +1559,7 @@ export class GlassesController {
         void this.renderList()
       } else if (this.screen === 'list') this.moveCursor(up ? -1 : 1)
       else if (this.screen === 'answer' && this.answer) { this.answer.cursor += up ? -1 : 1; void this.renderAnswer() }
+      else if (this.screen === 'compose' && !this.recorder.busy && !this.sending) void this.cycleComposeMachine(up ? -1 : 1)
       else if (this.screen === 'thread') {
         const total = this.chat().length
         this.scroll = up ? scrollOlder(this.scroll, total, THREAD_BODY_ROWS) : scrollNewer(this.scroll, total, THREAD_BODY_ROWS)
